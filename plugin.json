@@ -1,0 +1,22 @@
+{
+  "name": "containers-fs",
+  "version": "1.0.0",
+  "protocol": 1,
+  "visibility": "advanced",
+  "description": "Browse Docker, Podman, and containerd/nerdctl container filesystems as read-only folders.",
+  "exec": ["python3", "./containersfs.py"],
+  "runtime": { "kind": "python" },
+  "capabilities": {
+    "fs": {
+      "schemes": ["containers"],
+      "roots": [
+        { "uri": "containers:///", "label": "Containers" }
+      ],
+      "read_only": true
+    }
+  },
+  "platforms": ["macos", "linux", "windows"],
+  "publisher": "Commander Community",
+  "homepage": "https://github.com/enverbisevac/commander-plugin-containers-fs",
+  "license": "MIT"
+}
