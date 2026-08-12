@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only Commander filesystem for local container engines (protocol v1).
+"""Writable Commander filesystem for local container engines (protocol v1).
 
 The public filesystem is stable while engine integrations live behind the
 small Provider interface below:
@@ -186,6 +186,21 @@ class Provider:
     def read_file(self, container, path, max_bytes):
         raise NotImplementedError
 
+    def copy_out(self, container, path, local):
+        raise NotImplementedError
+
+    def copy_in(self, local, container, path, is_dir):
+        raise NotImplementedError
+
+    def mkdir(self, container, path):
+        raise NotImplementedError
+
+    def rename(self, container, path, new_path):
+        raise NotImplementedError
+
+    def delete(self, container, path, is_dir):
+        raise NotImplementedError
+
 
 class CliProvider(Provider):
     """Docker-style CLI adapter shared by docker, podman, and nerdctl."""
@@ -320,6 +335,25 @@ class CliProvider(Provider):
         finally:
             self._stop_process(proc)
 
+    def copy_out(self, container, path, local):
+        self._run(["cp", "%s:%s" % (container, path), local], timeout=3600)
+
+    def copy_in(self, local, container, path, is_dir):
+        # For a directory, copy its contents to the exact target URI. Passing
+        # the directory itself would nest its basename when the target exists.
+        source = os.path.join(local, ".") if is_dir else local
+        self._run(["cp", source, "%s:%s" % (container, path)], timeout=3600)
+
+    def mkdir(self, container, path):
+        self._run(["exec", container, "mkdir", "-p", "--", path])
+
+    def rename(self, container, path, new_path):
+        self._run(["exec", container, "mv", "--", path, new_path])
+
+    def delete(self, container, path, is_dir):
+        args = ["exec", container, "rm", "-rf" if is_dir else "-f", "--", path]
+        self._run(args, timeout=3600)
+
 
 # Same-dialect providers are one-line additions. Engines with a different API
 # implement Provider and can be appended here without touching browse routing.
@@ -368,6 +402,73 @@ def do_read(uri, max_bytes):
     return base64.b64encode(data).decode("ascii")
 
 
+def writable_target(uri):
+    parts = parse_uri(uri)
+    if len(parts) < 3:
+        raise ProviderError("select a path inside a container")
+    return provider_for(parts[0]), parts[1], "/" + "/".join(parts[2:])
+
+
+def remove_local_target(path):
+    if not os.path.lexists(path):
+        return
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+def do_get(uri, local, overwrite):
+    if not local:
+        raise ProviderError("no local target")
+    provider, container, path = writable_target(uri)
+    parent = os.path.dirname(os.path.abspath(local))
+    os.makedirs(parent, exist_ok=True)
+    if os.path.lexists(local):
+        if not overwrite:
+            raise ProviderError("local target already exists")
+    stage = "%s.commander-part-%d" % (local, os.getpid())
+    remove_local_target(stage)
+    print("@progress 0 0", file=sys.stderr, flush=True)
+    try:
+        provider.copy_out(container, path, stage)
+        if os.path.lexists(local):
+            remove_local_target(local)
+        os.replace(stage, local)
+    finally:
+        remove_local_target(stage)
+
+
+def do_put(local, uri, is_dir, overwrite):
+    if not local or not os.path.lexists(local):
+        raise ProviderError("local source not found")
+    provider, container, path = writable_target(uri)
+    # Container CLIs replace files and merge directories at an existing target.
+    # Refuse the only policy we cannot honor; Commander currently sends overwrite.
+    if not overwrite:
+        raise ProviderError("non-overwriting copy-in is not supported")
+    print("@progress 0 0", file=sys.stderr, flush=True)
+    provider.copy_in(local, container, path, bool(is_dir))
+
+
+def do_mkdir(uri):
+    provider, container, path = writable_target(uri)
+    provider.mkdir(container, path)
+
+
+def do_rename(uri, new_uri):
+    provider, container, path = writable_target(uri)
+    new_provider, new_container, new_path = writable_target(new_uri)
+    if provider is not new_provider or container != new_container:
+        raise ProviderError("rename must stay in the same container")
+    provider.rename(container, path, new_path)
+
+
+def do_delete(uri, is_dir):
+    provider, container, path = writable_target(uri)
+    provider.delete(container, path, bool(is_dir))
+
+
 def main():
     if len(sys.argv) < 3:
         fail("usage: containersfs.py <method> <paramsJson>")
@@ -381,6 +482,26 @@ def main():
         if sys.argv[1] == "fs.read":
             limit = max(0, min(int(params.get("maxBytes", 8 * 1024 * 1024)), 24 * 1024 * 1024))
             reply({"ok": True, "data_base64": do_read(uri, limit)})
+        if sys.argv[1] == "fs.get":
+            do_get(uri, params.get("local", ""), bool(params.get("overwrite", False)))
+            reply({"ok": True})
+        if sys.argv[1] == "fs.put":
+            do_put(
+                params.get("local", ""),
+                uri,
+                params.get("isDir", False),
+                bool(params.get("overwrite", False)),
+            )
+            reply({"ok": True})
+        if sys.argv[1] == "fs.mkdir":
+            do_mkdir(uri)
+            reply({"ok": True})
+        if sys.argv[1] == "fs.rename":
+            do_rename(uri, params.get("newUri", ""))
+            reply({"ok": True})
+        if sys.argv[1] == "fs.delete":
+            do_delete(uri, params.get("isDir", False))
+            reply({"ok": True})
         raise ProviderError("unknown method: %s" % sys.argv[1])
     except (ProviderError, ValueError, TypeError) as exc:
         fail(exc)

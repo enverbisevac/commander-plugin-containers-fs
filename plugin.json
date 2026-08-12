@@ -1,9 +1,9 @@
 {
   "name": "containers-fs",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "protocol": 1,
   "visibility": "advanced",
-  "description": "Browse Docker, Podman, and containerd/nerdctl container filesystems as read-only folders.",
+  "description": "Browse and manage Docker, Podman, and containerd/nerdctl container filesystems.",
   "exec": ["python3", "./containersfs.py"],
   "runtime": { "kind": "python" },
   "capabilities": {
@@ -12,7 +12,8 @@
       "roots": [
         { "uri": "containers:///", "label": "Containers" }
       ],
-      "read_only": true
+      "operations": ["copy_out", "copy_in", "mkdir", "rename", "delete"],
+      "read_only": false
     }
   },
   "platforms": ["macos", "linux", "windows"],
